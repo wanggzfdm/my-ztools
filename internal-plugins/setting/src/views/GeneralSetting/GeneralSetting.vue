@@ -57,6 +57,13 @@ const autoBackToSearchOptions = [
   { label: '从不', value: 'never' }
 ]
 
+// macOS 默认终端（「在终端打开」）
+const defaultTerminalOptions = [
+  { label: 'Ghostty', value: 'ghostty' },
+  { label: 'iTerm2', value: 'iterm' },
+  { label: '终端 (Terminal.app)', value: 'terminal' }
+]
+
 const recentRowsOptions = [
   { label: '1行', value: 1 },
   { label: '2行', value: 2 },
@@ -130,6 +137,7 @@ const avatar = ref(DEFAULT_AVATAR)
 const autoPaste = ref<AutoPasteOption>('3s')
 const autoClear = ref<AutoClearOption>('immediately')
 const autoBackToSearch = ref<AutoBackToSearchOption>('never')
+const defaultTerminal = ref<'ghostty' | 'iterm' | 'terminal'>('terminal')
 const showRecentInSearch = ref(true)
 const showMatchRecommendation = ref(true)
 const localAppSearch = ref(true)
@@ -504,6 +512,16 @@ async function handleAutoBackToSearchChange(): Promise<void> {
     console.log('自动返回搜索配置已更新:', autoBackToSearch.value)
   } catch (error) {
     console.error('保存自动返回搜索配置失败:', error)
+  }
+}
+
+// 处理默认终端变化（仅 macOS）
+async function handleDefaultTerminalChange(): Promise<void> {
+  try {
+    await saveSettings()
+    console.log('默认终端已更新:', defaultTerminal.value)
+  } catch (error) {
+    console.error('保存默认终端失败:', error)
   }
 }
 
@@ -1175,6 +1193,12 @@ async function loadSettings(): Promise<void> {
       autoPaste.value = data.autoPaste ?? '3s'
       autoClear.value = data.autoClear ?? 'immediately'
       autoBackToSearch.value = data.autoBackToSearch ?? 'never'
+      defaultTerminal.value =
+        data.defaultTerminal === 'ghostty' ||
+        data.defaultTerminal === 'iterm' ||
+        data.defaultTerminal === 'terminal'
+          ? data.defaultTerminal
+          : 'terminal'
       showRecentInSearch.value = data.showRecentInSearch ?? true
       showMatchRecommendation.value = data.showMatchRecommendation ?? true
       localAppSearch.value = data.localAppSearch ?? true
@@ -1265,6 +1289,7 @@ async function saveSettings(): Promise<void> {
       autoPaste: autoPaste.value,
       autoClear: autoClear.value,
       autoBackToSearch: autoBackToSearch.value,
+      defaultTerminal: defaultTerminal.value,
       showRecentInSearch: showRecentInSearch.value,
       showMatchRecommendation: showMatchRecommendation.value,
       localAppSearch: localAppSearch.value,
@@ -1837,6 +1862,20 @@ onUnmounted(() => {
             v-model="autoBackToSearch"
             :options="autoBackToSearchOptions"
             @change="handleAutoBackToSearchChange"
+          />
+        </div>
+      </div>
+
+      <div v-if="platform === 'darwin'" class="setting-item">
+        <div class="setting-label">
+          <span>默认终端</span>
+          <span class="setting-desc">「在终端打开」时使用的终端应用</span>
+        </div>
+        <div class="setting-control">
+          <Dropdown
+            v-model="defaultTerminal"
+            :options="defaultTerminalOptions"
+            @change="handleDefaultTerminalChange"
           />
         </div>
       </div>

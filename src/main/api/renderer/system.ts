@@ -4,6 +4,7 @@ import path from 'path'
 import { pathToFileURL } from 'url'
 import clipboardManager from '../../managers/clipboardManager'
 import appleScriptHelper from '../../utils/appleScriptHelper'
+import { openMacTerminal } from '../../utils/macTerminal'
 import { isWindows11, openDialog } from '../../utils/windowUtils'
 
 // 头像目录
@@ -75,6 +76,11 @@ export class SystemAPI {
 
   private async openTerminal(path: string): Promise<void> {
     try {
+      if (process.platform === 'darwin') {
+        await openMacTerminal(path)
+        return
+      }
+      // 非 macOS：保留原 AppleScriptHelper 路径（目前主要服务 mac）
       await appleScriptHelper.openInTerminal(path)
     } catch (error) {
       console.error('[System] 在终端打开失败:', error)

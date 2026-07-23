@@ -1,7 +1,9 @@
 import { exec, spawn } from 'child_process'
+import fs from 'fs'
 import os from 'os'
+import path from 'path'
 import type { PluginManager } from '../../managers/pluginManager'
-import { BrowserWindow, clipboard, nativeImage, Notification, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, nativeImage, Notification, shell } from 'electron'
 import { promisify } from 'util'
 import { GLOBAL_SCROLLBAR_CSS } from '../../core/globalStyles'
 import { screenCapture } from '../../core/screenCapture'
@@ -9,6 +11,9 @@ import windowManager from '../../managers/windowManager'
 import databaseAPI from '../shared/database'
 import { ColorPicker } from '../../core/native/index.js'
 import { getExplorerFolderPathFromWindow } from '../../utils/common'
+import { createEmptyFile, openInVSCode } from '../../utils/macFileActions'
+import { openMacTerminal } from '../../utils/macTerminal'
+import appleScriptHelper from '../../utils/appleScriptHelper'
 
 interface SystemCommandContext {
   mainWindow: Electron.BrowserWindow | null
@@ -184,6 +189,12 @@ export async function executeSystemCommand(
 
     case 'open-terminal':
       return handleOpenTerminal(ctx, execAsync, param)
+
+    case 'new-file':
+      return handleNewFile(ctx, execAsync, param)
+
+    case 'open-in-vscode':
+      return handleOpenInVSCode(ctx)
 
     case 'color-picker':
       return handleColorPicker(ctx)
@@ -492,22 +503,6 @@ async function handleCopyPath(
 }
 
 /**
- * 在 macOS 上打开终端并切换到指定目录
- */
-async function openTerminalOnMac(
-  folderPath: string,
-  execAsync: (cmd: string) => Promise<{ stdout: string; stderr: string }>
-): Promise<void> {
-  const script = `
-    tell application "Terminal"
-      activate
-      do script "cd " & quoted form of "${folderPath}"
-    end tell
-  `
-  await execAsync(`osascript -e '${script}'`)
-}
-
-/**
  * 在 Linux 上尝试启动终端并切换到指定目录
  * 回退优先级：exo-open -> gnome-terminal -> xterm
  */
@@ -595,7 +590,7 @@ async function handleOpenTerminal(
 
     // 根据平台打开终端
     if (process.platform === 'darwin') {
-      await openTerminalOnMac(targetPath, execAsync)
+      await openMacTerminal(targetPath)
     } else if (process.platform === 'linux') {
       const launched = await openTerminalOnLinux(targetPath)
       if (!launched) {
@@ -617,6 +612,143 @@ async function handleOpenTerminal(
   } catch (error) {
     console.error('[SystemCmd] 在终端打开失败:', error)
     return { success: false, error: String(error) }
+  }
+}
+
+/**
+ * 在访达当前目录通过 SaveDialog 新建空文件（仅 window 匹配场景）
+ */
+async function handleNewFile(
+  ctx: SystemCommandContext,
+  execAsync: (cmd: string) => Promise<{ stdout: string; stderr: string }>,
+  _param?: any
+): Promise<any> {
+  console.log('[SystemCmd] 执行新建文件')
+
+  if (process.platform !== 'darwin') {
+    return { success: false, error: '新建文件目前仅支持 macOS 访达' }
+  }
+
+  try {
+    let targetDir: string
+    try {
+      targetDir = await getMacFinderPath(execAsync)
+    } catch (error) {
+      console.error('[SystemCmd] 获取访达目录失败:', error)
+      return { success: false, error: '无法获取访达当前目录' }
+    }
+
+    if (!targetDir) {
+      return { success: false, error: '无法获取访达当前目录' }
+    }
+
+    // 去掉末尾斜杠，保证 path.join 行为一致
+    const dir = targetDir.replace(/\/+$/, '') || '/'
+    const defaultPath = path.join(dir, 'untitled.txt')
+
+    const parentWindow =
+      ctx.mainWindow && !ctx.mainWindow.isDestroyed() ? ctx.mainWindow : undefined
+
+    const saveOptions: Electron.SaveDialogOptions = {
+      title: '新建文件',
+      defaultPath,
+      buttonLabel: '创建',
+      filters: [
+        { name: '文本文件', extensions: ['txt', 'md'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['createDirectory', 'showOverwriteConfirmation']
+    }
+
+    const result = await windowManager.withBlurHideSuppressed(() =>
+      parentWindow
+        ? dialog.showSaveDialog(parentWindow, saveOptions)
+        : dialog.showSaveDialog(saveOptions)
+    )
+
+    if (result.canceled || !result.filePath) {
+      console.log('[SystemCmd] 用户取消新建文件')
+      return { success: false, error: '已取消' }
+    }
+
+    const filePath = result.filePath
+    await createEmptyFile(filePath)
+    console.log('[SystemCmd] 已新建文件:', filePath)
+
+    shell.showItemInFolder(filePath)
+    ctx.mainWindow?.webContents.send('app-launched')
+    ctx.mainWindow?.hide()
+    return { success: true, path: filePath }
+  } catch (error) {
+    console.error('[SystemCmd] 新建文件失败:', error)
+    const message = error instanceof Error ? error.message : String(error)
+    if (Notification.isSupported()) {
+      new Notification({ title: 'ZTools', body: `新建文件失败: ${message}` }).show()
+    }
+    return { success: false, error: message }
+  }
+}
+
+/**
+ * 用 VS Code 打开访达当前选中的文本文件（仅 window 匹配场景）
+ */
+async function handleOpenInVSCode(ctx: SystemCommandContext): Promise<any> {
+  console.log('[SystemCmd] 执行用 VS Code 打开')
+
+  if (process.platform !== 'darwin') {
+    return { success: false, error: '用 VS Code 打开目前仅支持 macOS 访达' }
+  }
+
+  try {
+    const selection = await appleScriptHelper.getFinderSelection()
+    if (!selection.length) {
+      const msg = '请先在访达中选中一个文件'
+      if (Notification.isSupported()) {
+        new Notification({ title: 'ZTools', body: msg }).show()
+      }
+      return { success: false, error: msg }
+    }
+
+    if (selection.length > 1) {
+      const msg = '请只选中一个文件'
+      if (Notification.isSupported()) {
+        new Notification({ title: 'ZTools', body: msg }).show()
+      }
+      return { success: false, error: msg }
+    }
+
+    const filePath = selection[0]
+
+    // 若选中目录，明确提示
+    try {
+      if (fs.statSync(filePath).isDirectory()) {
+        const msg = '请选中文件而非文件夹'
+        if (Notification.isSupported()) {
+          new Notification({ title: 'ZTools', body: msg }).show()
+        }
+        return { success: false, error: msg }
+      }
+    } catch {
+      const msg = `无法访问选中项: ${filePath}`
+      if (Notification.isSupported()) {
+        new Notification({ title: 'ZTools', body: msg }).show()
+      }
+      return { success: false, error: msg }
+    }
+
+    await openInVSCode(filePath)
+    console.log('[SystemCmd] 已用 VS Code 打开:', filePath)
+
+    ctx.mainWindow?.webContents.send('app-launched')
+    ctx.mainWindow?.hide()
+    return { success: true, path: filePath }
+  } catch (error) {
+    console.error('[SystemCmd] 用 VS Code 打开失败:', error)
+    const message = error instanceof Error ? error.message : String(error)
+    if (Notification.isSupported()) {
+      new Notification({ title: 'ZTools', body: message }).show()
+    }
+    return { success: false, error: message }
   }
 }
 

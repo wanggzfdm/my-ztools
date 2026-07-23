@@ -125,6 +125,36 @@
       ]
     },
     {
+      "code": "new-file",
+      "explain": "在当前目录新建文件",
+      "icon": "new-file.png",
+      "cmds": [
+        {
+          "type": "window",
+          "label": "新建文件",
+          "match": {
+            "app": ["Finder.app"],
+            "className": [""]
+          }
+        }
+      ]
+    },
+    {
+      "code": "open-in-vscode",
+      "explain": "用 VS Code 打开选中的文本文件",
+      "icon": "vscode.png",
+      "cmds": [
+        {
+          "type": "window",
+          "label": "用 VS Code 打开",
+          "match": {
+            "app": ["Finder.app"],
+            "className": [""]
+          }
+        }
+      ]
+    },
+    {
       "code": "add-to-wakeup-blacklist",
       "explain": "将当前活动窗口的应用添加到唤醒黑名单",
       "icon": "wakeup-blacklist.png",

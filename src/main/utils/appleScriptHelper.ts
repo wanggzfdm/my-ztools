@@ -1,5 +1,6 @@
 import { exec } from 'child_process'
 import { promisify } from 'util'
+import { openMacTerminal } from './macTerminal'
 
 const execAsync = promisify(exec)
 
@@ -26,33 +27,61 @@ class AppleScriptHelper {
   }
 
   /**
-   * 获取访达（Finder）当前打开的路径
-   * @returns 访达当前路径，如果访达未激活或没有打开窗口则返回 null
+   * 获取访达（Finder）前台窗口路径
+   * 不要求 Finder 为前台应用（呼出 ZTools 后 Finder 通常已不在前台）。
+   * 无 Finder 窗口时回退到桌面路径。
+   * @returns 访达路径；失败时返回 null
    */
   async getFinderPath(): Promise<string | null> {
     try {
       const script = `
-        tell application "System Events"
-          set frontApp to name of first application process whose frontmost is true
+        tell application "Finder"
+          if (count of Finder windows) is 0 then
+            return POSIX path of (desktop as alias)
+          else
+            return POSIX path of (target of front window as alias)
+          end if
         end tell
-
-        if frontApp is "Finder" then
-          tell application "Finder"
-            if (count of windows) > 0 then
-              return POSIX path of (target of front window as alias)
-            else
-              return ""
-            end if
-          end tell
-        else
-          return ""
-        end if
       `
       const result = await this.execute(script)
       return result || null
     } catch (error) {
       console.error('[AppleScript] 获取访达路径失败:', error)
       return null
+    }
+  }
+
+  /**
+   * 获取访达当前选中项的 POSIX 路径列表
+   * 不要求 Finder 为前台应用。无选中时返回空数组。
+   */
+  async getFinderSelection(): Promise<string[]> {
+    try {
+      const script = `
+        tell application "Finder"
+          set sel to selection as list
+          if (count of sel) is 0 then return ""
+          set pathList to {}
+          repeat with theItem in sel
+            try
+              set end of pathList to POSIX path of (theItem as alias)
+            end try
+          end repeat
+          set AppleScript's text item delimiters to linefeed
+          set pathText to pathList as text
+          set AppleScript's text item delimiters to ""
+          return pathText
+        end tell
+      `
+      const result = await this.execute(script)
+      if (!result) return []
+      return result
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+    } catch (error) {
+      console.error('[AppleScript] 获取访达选中项失败:', error)
+      return []
     }
   }
 
@@ -177,21 +206,13 @@ class AppleScriptHelper {
   }
 
   /**
-   * 在终端中打开指定路径
+   * 在终端中打开指定路径（遵循设置中的默认终端）
    * @param path 要打开的路径
    * @returns 是否成功打开
    */
   async openInTerminal(path: string): Promise<boolean> {
     try {
-      // 转义路径中的单引号
-      const escapedPath = path.replace(/'/g, "'\\''")
-      const script = `
-        tell application "Terminal"
-          activate
-          do script "cd '${escapedPath}'"
-        end tell
-      `
-      await this.execute(script)
+      await openMacTerminal(path)
       return true
     } catch (error) {
       console.error('[AppleScript] 在终端打开路径失败:', error)

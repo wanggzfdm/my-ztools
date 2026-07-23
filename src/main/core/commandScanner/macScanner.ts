@@ -5,8 +5,12 @@ import path from 'path'
 import plist from 'simple-plist'
 import { extractAcronym } from '../../utils/common'
 import { getMacApplicationPaths } from '../../utils/systemPaths'
+import { bcp47ToLprojNames, bcp47ToLoctableKeys } from './macScannerLocale'
 import { Command } from './types'
 import { pLimit } from './utils'
+
+// 供测试与外部复用
+export { parseBcp47, bcp47ToLprojNames, bcp47ToLoctableKeys } from './macScannerLocale'
 
 interface LocalizedAppMetadata {
   name: string
@@ -21,106 +25,6 @@ function uniqueNonEmpty(values: Array<string | undefined | null>): string[] {
 let _lprojNames: string[] | null = null
 // 缓存系统语言对应的 loctable key 列表
 let _loctableKeys: string[] | null = null
-
-// 将 BCP 47 语言标签转换为 macOS lproj 目录名候选列表
-// 例如: "zh-Hans-CN" → ["zh-Hans", "zh-Hans_CN", "zh_CN"]
-//       "en-CN"      → ["en_CN", "en"]
-//       "ja-JP"      → ["ja", "Japanese", "ja_JP"]
-export function bcp47ToLprojNames(tag: string): string[] {
-  const candidates: string[] = []
-  // BCP 47 格式: language[-Script][-Region]
-  const parts = tag.split('-')
-  const lang = parts[0]
-  let script: string | undefined
-  let region: string | undefined
-
-  for (let i = 1; i < parts.length; i++) {
-    const p = parts[i]
-    if (p.length === 4 && p[0] === p[0].toUpperCase()) {
-      script = p // e.g., "Hans", "Hant"
-    } else if (p.length === 2 && p === p.toUpperCase()) {
-      region = p // e.g., "CN", "TW", "US"
-    }
-  }
-
-  // 中文需要 script 信息来区分简繁体
-  if (lang === 'zh' && script) {
-    candidates.push(`zh-${script}`) // zh-Hans, zh-Hant
-    if (region) {
-      candidates.push(`zh-${script}_${region}`) // zh-Hans_CN
-      candidates.push(`zh_${region}`) // zh_CN
-    } else if (script === 'Hans') {
-      candidates.push('zh_CN')
-      candidates.push('zh_SG')
-    } else if (script === 'Hant') {
-      candidates.push('zh_TW')
-      candidates.push('zh_HK')
-    }
-  }
-
-  // 常见语言的传统 lproj 名称映射
-  const legacyNames: Record<string, string> = {
-    ja: 'Japanese',
-    ko: 'Korean',
-    fr: 'French',
-    de: 'German',
-    es: 'Spanish',
-    it: 'Italian',
-    pt: 'Portuguese',
-    nl: 'Dutch',
-    sv: 'Swedish',
-    da: 'Danish',
-    fi: 'Finnish',
-    nb: 'Norwegian',
-    pl: 'Polish',
-    ru: 'Russian',
-    en: 'English'
-  }
-
-  if (region) {
-    candidates.push(`${lang}_${region}`) // en_US, ja_JP
-  }
-  candidates.push(lang) // en, ja, zh
-  if (legacyNames[lang]) {
-    candidates.push(legacyNames[lang]) // Japanese, English
-  }
-
-  return candidates
-}
-
-export function bcp47ToLoctableKeys(tag: string): string[] {
-  const candidates: string[] = []
-  const parts = tag.split('-')
-  const lang = parts[0]
-  let script: string | undefined
-  let region: string | undefined
-
-  for (let i = 1; i < parts.length; i++) {
-    const p = parts[i]
-    if (p.length === 4 && p[0] === p[0].toUpperCase()) {
-      script = p
-    } else if (p.length === 2 && p === p.toUpperCase()) {
-      region = p
-    }
-  }
-
-  if (lang === 'zh' && script) {
-    if (region) {
-      candidates.push(`zh_${region}`)
-    }
-
-    if (script === 'Hans') {
-      candidates.push('zh_CN', 'zh_SG')
-    } else if (script === 'Hant') {
-      candidates.push('zh_TW', 'zh_HK')
-    }
-  } else if (region) {
-    candidates.push(`${lang}_${region}`)
-  }
-
-  candidates.push(lang)
-  return [...new Set(candidates)]
-}
 
 // 获取系统语言对应的 lproj 目录名候选列表
 function getLocaleLprojNames(): string[] {
@@ -164,6 +68,11 @@ function extractLocalizedAliases(data?: Record<string, string> | null, name?: st
     .filter(Boolean)
 
   return [...new Set(aliases.filter((alias) => alias !== name))]
+}
+
+function extractDisplayName(data?: Record<string, string> | null): string | undefined {
+  const name = data?.CFBundleDisplayName || data?.CFBundleName
+  return typeof name === 'string' ? name.trim() || undefined : undefined
 }
 
 // 解析 .strings 文件内容
@@ -216,6 +125,19 @@ async function readStringsFile(filePath: string): Promise<Record<string, string>
   }
 }
 
+async function readPlistFile(filePath: string): Promise<any | null> {
+  try {
+    return await new Promise((resolve, reject) => {
+      plist.readFile(filePath, (err: any, result: any) => {
+        if (err) reject(err)
+        else resolve(result)
+      })
+    })
+  } catch {
+    return null
+  }
+}
+
 // 从 .lproj 目录读取本地化应用名称
 async function getLocalizedMetadataFromLproj(
   appPath: string
@@ -234,7 +156,7 @@ async function getLocalizedMetadataFromLproj(
       if (!fsSync.existsSync(stringsPath)) continue
 
       const data = await readStringsFile(stringsPath)
-      const name = data?.CFBundleDisplayName || data?.CFBundleName
+      const name = extractDisplayName(data)
       if (name) {
         return {
           name,
@@ -257,17 +179,13 @@ async function getLocalizedMetadataFromLoctable(
   if (!fsSync.existsSync(loctablePath)) return null
 
   try {
-    const data: any = await new Promise((resolve, reject) => {
-      plist.readFile(loctablePath, (err: any, result: any) => {
-        if (err) reject(err)
-        else resolve(result)
-      })
-    })
+    const data = await readPlistFile(loctablePath)
+    if (!data) return null
 
     const keys = getLocaleLoctableKeys()
     for (const key of keys) {
       const entry = data?.[key]
-      const name = entry?.CFBundleDisplayName || entry?.CFBundleName
+      const name = extractDisplayName(entry)
       if (name) {
         return {
           name,
@@ -290,18 +208,61 @@ async function getLocalizedMetadata(appPath: string): Promise<LocalizedAppMetada
   )
 }
 
+/**
+ * 收集应用所有可用语言的显示名与 APP_NAME_SYNONYM_* 作为搜索别名。
+ * 主名称仍由系统首选语言映射决定；这里补充其余语言名，便于中/英双向搜索。
+ */
+async function collectAllLocalizedNames(appPath: string): Promise<string[]> {
+  const names: string[] = []
+  const resourcesDir = path.join(appPath, 'Contents', 'Resources')
+
+  try {
+    const entries = await fs.readdir(resourcesDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.endsWith('.lproj')) continue
+
+      const stringsPath = path.join(resourcesDir, entry.name, 'InfoPlist.strings')
+      if (!fsSync.existsSync(stringsPath)) continue
+
+      try {
+        const data = await readStringsFile(stringsPath)
+        const displayName = extractDisplayName(data)
+        if (displayName) names.push(displayName)
+        names.push(...extractLocalizedAliases(data))
+      } catch {
+        // ignore single lproj failure
+      }
+    }
+  } catch {
+    // Resources 不可读时忽略
+  }
+
+  const loctablePath = path.join(resourcesDir, 'InfoPlist.loctable')
+  if (fsSync.existsSync(loctablePath)) {
+    try {
+      const data = await readPlistFile(loctablePath)
+      if (data && typeof data === 'object') {
+        for (const entry of Object.values(data)) {
+          if (!entry || typeof entry !== 'object') continue
+          const record = entry as Record<string, string>
+          const displayName = extractDisplayName(record)
+          if (displayName) names.push(displayName)
+          names.push(...extractLocalizedAliases(record))
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return uniqueNonEmpty(names)
+}
+
 async function getBundleNames(appPath: string): Promise<string[]> {
   const fileName = path.basename(appPath, '.app')
 
   try {
-    const data: any = await new Promise((resolve, reject) => {
-      const plistPath = path.join(appPath, 'Contents', 'Info.plist')
-      plist.readFile(plistPath, (err: any, result: any) => {
-        if (err) reject(err)
-        else resolve(result)
-      })
-    })
-
+    const data = await readPlistFile(path.join(appPath, 'Contents', 'Info.plist'))
     return uniqueNonEmpty([data?.CFBundleDisplayName, data?.CFBundleName, fileName])
   } catch {
     return uniqueNonEmpty([fileName])
@@ -311,21 +272,31 @@ async function getBundleNames(appPath: string): Promise<string[]> {
 // 获取应用显示名称（优先本地化名称，无需子进程）
 async function getAppDisplayInfo(appPath: string): Promise<LocalizedAppMetadata> {
   const bundleNames = await getBundleNames(appPath)
+  // 并行收集：首选语言主名称 + 全语言别名
+  const [localizedMetadata, allLocalizedNames] = await Promise.all([
+    getLocalizedMetadata(appPath),
+    collectAllLocalizedNames(appPath)
+  ])
 
-  // 1. 尝试从 .lproj 获取本地化名称（如 "时钟"、"访达"）
-  const localizedMetadata = await getLocalizedMetadata(appPath)
   if (localizedMetadata?.name) {
     return {
       name: localizedMetadata.name,
-      aliases: uniqueNonEmpty([...bundleNames, ...(localizedMetadata.aliases || [])]).filter(
-        (alias) => alias !== localizedMetadata.name
-      )
+      aliases: uniqueNonEmpty([
+        ...bundleNames,
+        ...allLocalizedNames,
+        ...(localizedMetadata.aliases || [])
+      ]).filter((alias) => alias !== localizedMetadata.name)
     }
   }
 
-  // 2. 兜底：使用 bundle 原名 / 文件名
-  const [name, ...aliases] = bundleNames
-  return { name, aliases }
+  // 兜底：使用 bundle 原名 / 文件名，并把其它语言名也作为别名
+  const [name, ...restBundleNames] = bundleNames
+  return {
+    name,
+    aliases: uniqueNonEmpty([...restBundleNames, ...allLocalizedNames]).filter(
+      (alias) => alias !== name
+    )
+  }
 }
 
 // 递归收集目录下的 .app bundle
